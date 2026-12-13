@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::{
     sync::{
         Arc, RwLock,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::Duration,
 };
@@ -88,6 +88,8 @@ pub struct Client {
     /// Mixed playback: queued songs the listener removed. Soloist's queue only
     /// takes songs at its end, so each one is skipped the moment it starts.
     skip_on_track: Arc<std::sync::Mutex<Vec<String>>>,
+    /// The Autoplay setting turned off; on by default, as the setting is.
+    no_autoplay: Arc<AtomicBool>,
 }
 impl Client {
     pub fn skip_on_tracks(&self, uris: Vec<String>) {
@@ -137,6 +139,13 @@ impl Client {
     /// Lyrics and the clock follow what is heard, not what Soloist has sent.
     pub fn audio_delay(&self, ms: u32) {
         self.audio_delay_ms.store(ms, Ordering::Relaxed);
+    }
+    /// Follows the Autoplay setting: see `single_song`.
+    pub fn set_autoplay(&self, on: bool) {
+        self.no_autoplay.store(!on, Ordering::Relaxed);
+    }
+    fn autoplay(&self) -> bool {
+        !self.no_autoplay.load(Ordering::Relaxed)
     }
     pub fn clear(&self) {
         *self.endpoint.write().unwrap_or_else(|e| e.into_inner()) = Endpoint::default();
@@ -204,7 +213,7 @@ impl Client {
             ApiRequest::Remote {
                 action, device_id, ..
             } if device_id.is_some() && device_id == &device.id => {
-                let commands = commands(request)?;
+                let commands = commands(request, self.autoplay())?;
                 let result = async {
                     let _guard = self.serial.lock().await;
                     for command in commands {
@@ -216,6 +225,25 @@ impl Client {
                 .map_err(failure);
                 Some(ApiResponse::Remote {
                     action: *action,
+                    result,
+                })
+            }
+            ApiRequest::ShufflePlay { device_id, play }
+                if device_id.is_some() && device_id == &device.id =>
+            {
+                let commands = shuffle_play_commands(play, self.autoplay())?;
+                let result = async {
+                    let _guard = self.serial.lock().await;
+                    for command in commands {
+                        self.rpc_unlocked(port, command, None).await?;
+                    }
+                    Ok(())
+                }
+                .await
+                .map_err(failure);
+                // The same answer the Web API's shuffle play gives.
+                Some(ApiResponse::Remote {
+                    action: RemoteAction::Play,
                     result,
                 })
             }
@@ -259,11 +287,49 @@ impl Client {
         .context("Soloist did not answer in time")?
     }
 }
+/// The song to hand Soloist's `play`, when the request is one song with
+/// nothing around it, from its start: a one-song list (a search row) or a
+/// track as its own context (`play-uri`, `play-search`).
+///
+/// The Web API plays either as a list with no context, so the song stops at
+/// its end; Soloist's own `play` with the song's URI loads it as a context of
+/// its own, and Spotify's Autoplay carries on from it, as a song from a search
+/// does in the Spotify apps and in local playback (see `local_load`). Soloist
+/// has no Autoplay switch of its own, so with Autoplay off the song keeps the
+/// Web API route and stops where it ends.
+fn single_song(play: &crate::api::PlayRequest, autoplay: bool) -> Option<&str> {
+    let uri = match (play.uris.as_slice(), play.context_uri.as_deref()) {
+        ([uri], None) => uri.as_str(),
+        ([], Some(context)) => context,
+        _ => return None,
+    };
+    let id = uri.strip_prefix("spotify:track:")?;
+    (autoplay
+        && !id.is_empty()
+        && !id.contains(':')
+        && play.position_ms == 0
+        && play
+            .offset_uri
+            .as_deref()
+            .is_none_or(|offset| offset == uri)
+        && play.offset_position.is_none_or(|position| position == 0))
+    .then_some(uri)
+}
+
+/// Shuffle Play of one song: shuffle on first, so what Autoplay adds after
+/// it plays shuffled too, as the Web API's shuffle play would.
+fn shuffle_play_commands(play: &crate::api::PlayRequest, autoplay: bool) -> Option<Vec<Value>> {
+    Some(vec![
+        json!({"command":"set_shuffle", "enabled":true}),
+        json!({"command":"play", "uri":single_song(play, autoplay)?}),
+    ])
+}
+
 fn failure(error: anyhow::Error) -> ApiError {
     ApiError::Network(error.to_string())
 }
 
-fn commands(request: &ApiRequest) -> Option<Vec<Value>> {
+fn commands(request: &ApiRequest, autoplay: bool) -> Option<Vec<Value>> {
     let ApiRequest::Remote {
         action,
         play,
@@ -278,6 +344,11 @@ fn commands(request: &ApiRequest) -> Option<Vec<Value>> {
     };
     let command = match action {
         RemoteAction::Play if play.is_none() => json!({"command":"play"}),
+        RemoteAction::Play
+            if let Some(uri) = play.as_ref().and_then(|play| single_song(play, autoplay)) =>
+        {
+            json!({"command":"play", "uri":uri})
+        }
         RemoteAction::Play => return None, // Preserve context, ordering and selected occurrence.
         RemoteAction::Pause => json!({"command":"pause"}),
         RemoteAction::Next => json!({"command":"skip_next"}),
@@ -513,6 +584,78 @@ mod tests {
             repeat: "off".into(),
         }
     }
+    fn remote_play(play: crate::api::PlayRequest) -> ApiRequest {
+        let mut request = remote(RemoteAction::Play);
+        if let ApiRequest::Remote { play: slot, .. } = &mut request {
+            *slot = Some(play);
+        }
+        request
+    }
+
+    #[test]
+    fn a_song_on_its_own_goes_through_soloist_play_so_autoplay_follows_it() {
+        let song = || crate::api::PlayRequest::tracks(vec!["spotify:track:one".into()]);
+        // A search row, the same with its row named, and `play-uri` /
+        // `play-search`, which ask for the track as its own context.
+        for play in [
+            song(),
+            song().starting_at_index(0),
+            song().starting_at_uri("spotify:track:one"),
+            crate::api::PlayRequest::context("spotify:track:one"),
+        ] {
+            assert_eq!(
+                commands(&remote_play(play.clone()), true).unwrap(),
+                vec![json!({"command":"play", "uri":"spotify:track:one"})]
+            );
+            assert_eq!(
+                shuffle_play_commands(&play, true).unwrap(),
+                vec![
+                    json!({"command":"set_shuffle", "enabled":true}),
+                    json!({"command":"play", "uri":"spotify:track:one"}),
+                ]
+            );
+            // With Autoplay off the song stops at its end, as before.
+            assert!(commands(&remote_play(play.clone()), false).is_none());
+            assert!(shuffle_play_commands(&play, false).is_none());
+        }
+        // Everything else keeps the Web API route: its context, its order,
+        // the chosen row and a resumed position.
+        for play in [
+            crate::api::PlayRequest::context("spotify:album:album"),
+            crate::api::PlayRequest::context("spotify:episode:episode"),
+            crate::api::PlayRequest::context("spotify:track:one").starting_at_index(3),
+            crate::api::PlayRequest {
+                position_ms: 10_000,
+                ..crate::api::PlayRequest::context("spotify:track:one")
+            },
+            crate::api::PlayRequest::tracks(vec![
+                "spotify:track:one".into(),
+                "spotify:track:two".into(),
+            ]),
+            crate::api::PlayRequest::tracks(vec!["spotify:episode:episode".into()]),
+            crate::api::PlayRequest {
+                position_ms: 10_000,
+                ..song()
+            },
+            song().starting_at_uri("spotify:track:other"),
+            song().starting_at_index(1),
+        ] {
+            assert!(commands(&remote_play(play.clone()), true).is_none());
+            assert!(shuffle_play_commands(&play, true).is_none());
+        }
+    }
+
+    /// The setting reaches the route through the client the backend keeps.
+    #[test]
+    fn the_client_follows_the_autoplay_setting() {
+        let client = Client::default();
+        assert!(client.autoplay());
+        client.set_autoplay(false);
+        assert!(!client.autoplay());
+        client.set_autoplay(true);
+        assert!(client.autoplay());
+    }
+
     #[tokio::test]
     async fn acknowledgements_are_correlated_and_remote_errors_are_redacted() {
         for reject in [false, true] {
@@ -647,7 +790,7 @@ mod tests {
             *repeat = "track".into();
         }
         assert_eq!(
-            commands(&request).unwrap(),
+            commands(&request, true).unwrap(),
             vec![
                 json!({"command":"set_repeat_context","enabled":false}),
                 json!({"command":"set_repeat_track","enabled":true})

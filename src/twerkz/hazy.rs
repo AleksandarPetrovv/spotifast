@@ -178,7 +178,7 @@ impl Backdrop {
             let Some(layer) = layer else { continue };
             match &layer.texture {
                 Some(texture) => {
-                    let size = texture.size_vec2();
+                    let size = texture.resolution_vec2();
                     painter.image(
                         texture.id(),
                         rect,
@@ -309,8 +309,8 @@ mod tests {
         let mut png = std::io::Cursor::new(Vec::new());
         flat.write_to(&mut png, image::ImageFormat::Png).unwrap();
         let image = render(png.get_ref(), &key(15)).unwrap();
-        assert_eq!(image.size, [128, 128]);
-        let [r, g, b, _] = image.pixels[64 * 128 + 64].to_array();
+        assert_eq!(image.resolution(), [128, 128]);
+        let [r, g, b, _] = image.pixels()[64 * 128 + 64].to_array();
         assert!(r.abs_diff(10 + (190.0 * OPACITY) as u8) <= 3, "{r}");
         assert!(g < r && b < g, "{r} {g} {b}");
     }

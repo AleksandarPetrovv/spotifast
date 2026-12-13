@@ -220,7 +220,7 @@ impl Job {
 }
 
 /// "Download" with a format submenu, for songs, albums and playlists.
-pub fn download_menu(ui: &mut Ui, app: &mut App, uri: &str, name: &str) {
+pub fn download_menu(ui: &mut fastframe_ui::MenuUi<'_>, app: &mut App, uri: &str, name: &str) {
     let kind = crate::util::uri_kind(uri).unwrap_or("");
     if !matches!(kind, "track" | "album" | "playlist") {
         return;
@@ -228,8 +228,6 @@ pub fn download_menu(ui: &mut Ui, app: &mut App, uri: &str, name: &str) {
     let palette = app.palette;
     let label = if kind == "track" { "Download" } else { "Download as files" };
     menu_submenu(ui, &palette, Some(Icon::Download), label, |ui| {
-        ui.set_min_width(96.0);
-        ui.set_max_width(96.0);
         for format in Format::ALL {
             if menu_item(ui, &palette, Some(Icon::Music), format.label()) {
                 app.actions.push(crate::model::Action::Twerkz(Action::Download {
@@ -552,7 +550,7 @@ fn import_dialog(app: &mut App, ctx: &egui::Context) {
             spread: 0,
             color: palette.shadow,
         });
-    let modal = egui::Modal::new(egui::Id::new("twerkz-import"))
+    let modal = egui::Modal::new(egui::Id::unique("twerkz-import"))
         .frame(frame)
         .backdrop_color(egui::Color32::from_black_alpha(if palette.dark { 150 } else { 80 }))
         .show(ctx, |ui| {
@@ -1135,7 +1133,7 @@ fn field(
                 ui,
                 locale,
                 egui::TextEdit::singleline(text)
-                    .id(egui::Id::new(id))
+                    .id(egui::Id::unique(id))
                     .hint_text(egui::RichText::new(hint).color(palette.dim))
                     .font(theme::regular(14.0))
                     .frame(egui::Frame::NONE)
@@ -1279,7 +1277,7 @@ pub fn panel(app: &mut App, ctx: &egui::Context) {
     let palette = app.palette;
     let art = app.backend.art().clone();
     let mut actions = Vec::new();
-    egui::Area::new(egui::Id::new("twerkz-downloads"))
+    egui::Area::new(egui::Id::unique("twerkz-downloads"))
         .anchor(
             Align2::LEFT_BOTTOM,
             vec2(16.0, -(theme::PLAYER_BAR_HEIGHT + 16.0)),

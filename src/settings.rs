@@ -308,6 +308,11 @@ pub struct Settings {
     pub soloist_enabled: bool,
     /// With Soloist on, local files play on the built-in player in between.
     pub mixed_playback: bool,
+    /// Soloist's audio quality: `None` leaves Spotify's default, or 2 to 5
+    /// for Normal, High, Very high or Lossless.
+    pub soloist_quality: Option<u8>,
+    /// Let Soloist normalize the volume of each song.
+    pub soloist_normalize: bool,
     /// The Spotify Connect name other devices see.
     pub device_name: String,
     /// 96, 160, or 320 kbps.
@@ -547,6 +552,8 @@ impl Default for Settings {
         Self {
             soloist_enabled: false,
             mixed_playback: true,
+            soloist_quality: None,
+            soloist_normalize: true,
             device_name: "Spotifast".to_string(),
             bitrate: 320,
             normalisation: false,

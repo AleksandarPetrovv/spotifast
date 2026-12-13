@@ -24,7 +24,7 @@ struct State {
 }
 
 fn state_id() -> Id {
-    Id::new("hazy-popup")
+    Id::unique("hazy-popup")
 }
 
 fn now(ctx: &egui::Context) -> f64 {
@@ -84,7 +84,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 
     let dark = app.palette.dark;
     let any_popup_open = egui::Popup::is_any_open(ctx);
-    let area = egui::Modal::default_area(Id::new("hazy-popup-area"));
+    let area = egui::Modal::default_area(Id::unique("hazy-popup-area"));
     let is_top = ctx.memory_mut(|memory| {
         memory.set_modal_layer(area.layer());
         memory.top_modal_layer() == Some(area.layer())
@@ -295,7 +295,7 @@ struct Preview {
 
 /// Decodes off the UI thread: a photo can take longer than a frame.
 fn preview(ui: &Ui, path: &str) -> Option<egui::TextureHandle> {
-    let id = Id::new("hazy-preview");
+    let id = Id::unique("hazy-preview");
     let ctx = ui.ctx();
     let mut state = ctx
         .data(|data| data.get_temp::<Preview>(id))
